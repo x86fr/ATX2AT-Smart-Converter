@@ -17,6 +17,8 @@ This GIT repo is intended for hardware or software developers.
 
 The companion tool only works on Windows 10 64-bit. 
 
+For macOS, there is an independent, unofficial app and command line tool: [ATX2AT for Mac](https://github.com/mirekp/ATX2AT-mac).
+
 The Firmware is compatible with the Arduino IDE 1.8.12+ configured for Arduino Micro. It only requires the Adafruit_GFX and Adafruit_SSD1306 libraries to drive the OLED Display. 
 
 ## EEPROM Value
