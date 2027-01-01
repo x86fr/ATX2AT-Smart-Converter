@@ -65,6 +65,7 @@ And some quick tips about how data are exchanged between the Conf Tool and the A
     0xA0 : Get Status
     0xA1 : Get EEPROM from 0x00 to 0x3F
     0xA2 : Toggle Power
+    0xA3 : Reset Protection (clear overcurrent, FW 1.22+. Power stays off, except with an AT switch still ON)
     0xB0 : Reset EEPROM to default Value
     0xB1 : Set EEPROM Byte (followed by Byte Address then Byte Data)
     0xB2 ; Set EEPROM 2-Bytes (to update current limit table)
@@ -72,8 +73,10 @@ And some quick tips about how data are exchanged between the Conf Tool and the A
     Reply to commands
     -----------------
     0xA0 : 0x56 0x0E 0xA0 PIN_STATUS[2] 5V_CURRENT[2] 12V_CURRENT[2] 5V_VOLT[2] 12V_VOLT[2] 0x(CHECKSUM)
+           PIN_STATUS[1] Bit[0] : Overcurrent tripped on +5V / Bit[1] : tripped on +12V (FW 1.22+)
     0xA1 : 0x56 0x06 0xA1 0x(BYTE ADR) 0x(BYTE VALUE) 0x(CHECKSUM)
     0xA2 : Same reply than 0xA0
+    0xA3 : 0x56 0x04 0xA3 0x(CHECKSUM)
     0xB0 : 0x56 0x05 0xB0 0x(CHECKSUM)
     0xB1 : 0x56 0x05 0xB1 0x(CHECKSUM)
     0xB2 : Same as 0xB1

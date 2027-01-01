@@ -1,5 +1,5 @@
 /*********************************************************************
-ATX2AT Firmware 1.21
+ATX2AT Firmware 1.22
 *********************************************************************/
 
 /*  -------------
@@ -38,6 +38,7 @@ ATX2AT Firmware 1.21
  *  0xA0 : Get Status
  *  0xA1 : Get EEPROM from 0x00 to 0x3F
  *  0xA2 : Toggle Power
+ *  0xA3 : Reset Protection (clear overcurrent. Power stays off, except with an AT switch still ON. No effect if not tripped)
  *  0xB0 : Reset EEPROM to default Value
  *  0xB1 : Set EEPROM Byte (followed by Byte Address then Byte Data)
  *  0xB2 ; Set EEPROM 2-Bytes (to update current limit table)
@@ -45,8 +46,10 @@ ATX2AT Firmware 1.21
  *  Reply to commands
  *  -----------------
  *  0xA0 : 0x56 0x0E 0xA0 PIN_STATUS[2] 5V_CURRENT[2] 12V_CURRENT[2] 5V_VOLT[2] 12V_VOLT[2] 0x(CHECKSUM)
+ *         PIN_STATUS[1] Bit[0] : Overcurrent tripped on +5V / Bit[1] : Overcurrent tripped on +12V
  *  0xA1 : 0x56 0x06 0xA1 0x(BYTE ADR) 0x(BYTE VALUE) 0x(CHECKSUM)
  *  0xA2 : Same reply than 0xA0
+ *  0xA3 : 0x56 0x04 0xA3 0x(CHECKSUM)
  *  0xB0 : 0x56 0x05 0xB0 0x(CHECKSUM)
  *  0xB1 : 0x56 0x05 0xB1 0x(CHECKSUM)
  *  0xB2 : Same as 0xB1
@@ -57,13 +60,16 @@ ATX2AT Firmware 1.21
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 
-#define REV_STR "ATX2AT CONVERTER 1.21"
+#define REV_STR "ATX2AT CONVERTER 1.22"
 
 #define FW_MAJ_REV 1
-#define FW_MIN_REV 21
+#define FW_MIN_REV 22
 
 // Minimum time between actions (in milliseconds)
 #define TIMEBTACTIONS 500
+
+// Time the ATX button must stay released before a new press is accepted (in milliseconds)
+#define BTN_RELEASE 50
 
 // Display Refresh rate in fast blow mode
 #define FB_REF_DELAY 2500
@@ -122,7 +128,13 @@ bool extpwr = false;
 
 bool isATSwitch = false;
 
+// ATX button: must be released between two actions, so that holding it can't reset an overcurrent then power on again
+// Starts as false: a button or switch already closed at startup must not power on by itself.
+bool btn_released = false;
+unsigned long btn_release_start = 0;
+
 bool display_enabled = true;
+bool tripped = false;
 
 unsigned long lastaction;
 unsigned long blowtimer5v, blowtimer12v;
@@ -321,10 +333,28 @@ void loop() {
   pwr_btn_timer_expired = (millis() - lastaction) > TIMEBTACTIONS;
   pwr_btn_status = !digitalRead(BTN);
 
-  if(extpwr || (pwr_btn_timer_expired && ((!isATSwitch && pwr_btn_status) || (isATSwitch && (pwr_btn_status != curpower || ocurrent5 || ocurrent12)))))
+  if(pwr_btn_status) {
+    btn_release_start = 0;
+  } else if(btn_release_start == 0) {
+    btn_release_start = millis();
+  } else if((millis() - btn_release_start) > BTN_RELEASE) {
+    btn_released = true;
+  }
+
+  // If the display went to sleep after an overcurrent, the first press only wakes it up, so that the alert is seen before it is cleared
+  if(!extpwr && !isATSwitch && pwr_btn_status && btn_released && pwr_btn_timer_expired && !display_enabled && (ocurrent5 || ocurrent12)) {
+    wakeDisplay(&display);
+    display_enabled = true;
+    btn_released = false;
+    lastaction = millis();
+  }
+
+  if(extpwr || (pwr_btn_timer_expired && ((!isATSwitch && pwr_btn_status && btn_released) || (isATSwitch && (pwr_btn_status != curpower || ocurrent5 || ocurrent12)))))
   { 
     // if extpwr is set, we already have curpower, so just skip.
-    if(!extpwr) { curpower = isATSwitch ? pwr_btn_status : !curpower; }
+    // ATX button after an overcurrent: the first press only clears it and power stays off. Press again to power on.
+    if(!extpwr) { curpower = isATSwitch ? pwr_btn_status : !(curpower || ocurrent5 || ocurrent12); }
+    if(pwr_btn_status) { btn_released = false; }
 
     // Reset overcurrent, except if we are in AT mode and switch is ON and ocurrent triggered. In that case, stay off until AT switch has been set to OFF.
     if(isATSwitch && pwr_btn_status && (ocurrent5 || ocurrent12)) { 
@@ -395,6 +425,23 @@ void loop() {
   // ------------------------------------------------
   
   if(ocurrent12) { power_device(false); }
+
+  // --------------------------------------------------------------------
+  // Wake up display on a new overcurrent, and restart screensaver timeout
+  // --------------------------------------------------------------------
+
+  if(ocurrent5 || ocurrent12) {
+    if(!tripped) {
+      tripped = true;
+      lastaction = millis();
+      if(display_enabled == false) {
+        wakeDisplay(&display);
+        display_enabled = true;
+      }
+    }
+  } else {
+    tripped = false;
+  }
 
   // --------------
   // Update Display
@@ -489,6 +536,9 @@ void processCMD()
       SerSend[1] = 0x0E;// 14 bytes reply
       SerSend[3] = PINF;
       SerSend[4] = (PINB & 0x90) | (PIND & 0x20) | (PINE & 0x40) | ((PINC >> 4) & 0x08);
+      // Bits 0 and 1 are not used by the pins above: report overcurrent status
+      if(ocurrent5) { SerSend[4] |= 0x01; }
+      if(ocurrent12) { SerSend[4] |= 0x02; }
 
       tadc = analogRead(AMP_5V); 
       SerSend[5] = (byte)(tadc >> 8);
@@ -524,6 +574,19 @@ void processCMD()
       extpwr = true;
       SerSend[1] = 0x04;
       SerSend[3] = checkSum_Send();     
+      Serial.write(SerSend, SerSend[1]);
+      break;
+     case 0xA3:
+      // Reset Protection. Ignored if not tripped, so it can never toggle power by itself.
+      if(ocurrent5 || ocurrent12) {
+        ocurrent5 = false;
+        ocurrent12 = false;
+        // Same as the button: power stays off, except in AT mode if the switch is still ON
+        curpower = isATSwitch && !digitalRead(BTN);
+        extpwr = true;
+      }
+      SerSend[1] = 0x04;
+      SerSend[3] = checkSum_Send();
       Serial.write(SerSend, SerSend[1]);
       break;
      case 0xB0:
